@@ -1,0 +1,206 @@
+<!DOCTYPE html><html lang="en"><head><meta charset="UTF-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>Code Lily | Botanical Light</title>
+<style>*{box-sizing:border-box}html,body{margin:0;height:100%;overflow:hidden;background:#100807;color:#faf0e8;font:13px system-ui,sans-serif}canvas#view{width:100%;height:100%;display:block;touch-action:none;cursor:grab}canvas#view:active{cursor:grabbing}header{display:none;position:fixed;top:26px;left:30px;pointer-events:none}h1{font:400 clamp(30px,4vw,48px) Georgia,serif;margin:4px 0;letter-spacing:-.04em}h1 em{color:#ffc1d7}#stage,small{font:10px ui-monospace,monospace;letter-spacing:.18em;color:#e0bcb0;text-transform:uppercase}.controls{position:fixed;bottom:42px;left:50%;transform:translateX(-50%);display:flex;gap:8px;justify-content:center;flex-wrap:wrap;width:min(100%,630px)}button{background:#291c1bcf;border:1px solid #ab807374;color:#fff4ee;cursor:pointer;padding:10px 15px;border-radius:30px;font-size:12px}button:hover{background:#5b3836}#hint{position:fixed;bottom:14px;text-align:center;width:100%;color:#c0aaa3;font:10px ui-monospace,monospace}#error{display:none;position:fixed;inset:auto 20px 90px;background:#290c12;padding:14px;border-radius:6px}#progress{position:fixed;bottom:0;left:0;height:2px;background:#f6bed1;width:0}</style></head><body><canvas id="view"></canvas><header><small>Light study · Lilies</small><h1>Code <em>Lily</em></h1><div id="stage">Preparing the flower</div></header><div class="controls"><button id="replay">↻ Replay</button><button id="pause">Ⅱ Pause</button><button id="auto">360° Rotate</button><button id="reset">Reset view</button></div><div id="hint">Drag to orbit · Scroll to zoom</div><div id="progress"></div><div id="error"></div><script src="three.min.js"></script><script src="assets/lily-data.js"></script>
+<script>
+"use strict";
+(async()=>{
+const error=document.getElementById("error");
+try{
+const T=THREE,V=(x,y,z)=>new T.Vector3(x,y,z),PI=Math.PI,clamp=(x,a=0,b=1)=>Math.max(a,Math.min(b,x)),ease=(a,b,t)=>{let q=clamp((t-a)/(b-a));return q*q*(3-2*q)};
+const canvas=document.getElementById('view'),renderer=new T.WebGLRenderer({canvas,antialias:true,preserveDrawingBuffer:true});renderer.setPixelRatio(Math.min(devicePixelRatio||1,1.65));renderer.outputColorSpace=T.SRGBColorSpace;renderer.toneMapping=T.ACESFilmicToneMapping;renderer.toneMappingExposure=.88;
+const scene=new T.Scene();scene.background=new T.Color('#160306');const camera=new T.PerspectiveCamera(35,innerWidth/innerHeight,.05,100);
+const softbox=new T.DirectionalLight(0xffead1,1.75);softbox.position.set(-4.5,7.5,5);scene.add(softbox);
+const rim=new T.DirectionalLight(0xffd8c2,2.15);rim.position.set(4.2,4,-6);scene.add(rim);
+const fill=new T.DirectionalLight(0xc9ccea,.55);fill.position.set(5,3,4);scene.add(fill);scene.add(new T.HemisphereLight(0xffe6d1,0x2e2130,.42));
+const ew=512,eh=256,env=new Float32Array(ew*eh*4);
+for(let y=0;y<eh;y++)for(let x=0;x<ew;x++){const u=x/ew,v=y/eh,gauss=(cx,cy,sx,sy)=>Math.exp(-Math.pow(Math.min(Math.abs(u-cx),1-Math.abs(u-cx))/sx,2)-Math.pow((v-cy)/sy,2));const a=gauss(.20,.29,.10,.13)*5.4,b=gauss(.78,.40,.035,.26)*3.5,c=gauss(.52,.09,.15,.065)*2.6;let i=(y*ew+x)*4;env[i]=.025+a+b+c;env[i+1]=.013+a*.84+b*.84+c*.92;env[i+2]=.015+a*.66+b*.80+c;env[i+3]=1}
+const envTex=new T.DataTexture(env,ew,eh,T.RGBAFormat,T.FloatType);envTex.mapping=T.EquirectangularReflectionMapping;envTex.needsUpdate=true;const pmrem=new T.PMREMGenerator(renderer);const envRT=pmrem.fromEquirectangular(envTex);scene.environment=envRT.texture;
+const blob=Uint8Array.from(atob(window.lilyGLB),c=>c.charCodeAt(0)).buffer, dv=new DataView(blob);
+if(dv.getUint32(0,true)!==0x46546c67)throw Error('Invalid flower asset');
+const jsonBytes=dv.getUint32(12,true),gltf=JSON.parse(new TextDecoder().decode(new Uint8Array(blob,20,jsonBytes))),bin=20+jsonBytes+8;
+const getView=(i)=>{const v=gltf.bufferViews[i];return new Uint8Array(blob,bin+(v.byteOffset||0),v.byteLength)};
+const geom=new T.BufferGeometry();for(const [name,i,size] of [['position',0,3],['normal',1,3],['uv',2,2]]){const data=getView(gltf.accessors[i].bufferView);geom.setAttribute(name,new T.BufferAttribute(new Float32Array(data.slice().buffer),size))}
+geom.setIndex(new T.BufferAttribute(new Uint32Array(getView(3).slice().buffer),1));geom.computeBoundingBox();
+async function getTexture(id,srgb){const img=gltf.images[id],bytes=getView(img.bufferView),url=URL.createObjectURL(new Blob([bytes],{type:img.mimeType}));try{const texture=await new T.TextureLoader().loadAsync(url);texture.flipY=false;if(srgb)texture.colorSpace=T.SRGBColorSpace;texture.anisotropy=Math.min(8,renderer.capabilities.getMaxAnisotropy());return texture}finally{URL.revokeObjectURL(url)}}
+const [diffuse,orm,normal]=await Promise.all([getTexture(0,true),getTexture(1,false),getTexture(2,false)]);
+const group=new T.Group();scene.add(group);const plants=[];
+const colors=['#ffb9d3','#fff8e9','#db2e7a','#ffdbe8','#f86ca8','#fff3ec','#f94b91','#fff5ef','#ff9bc8','#e94283'].map(c=>new T.Color(c));
+const leafPal=['#31583a','#879f79','#93c957','#4b7755','#739969','#416b48','#8cae83','#527c58','#7f9d79','#426f45'].map(c=>new T.Color(c));
+function materialFor(i){
+ const p=new T.MeshPhysicalMaterial({map:diffuse,normalMap:normal,normalScale:new T.Vector2(1.0,1.0),roughness:.30,metalness:.20,clearcoat:.68,clearcoatRoughness:.16,sheen:.3,sheenColor:colors[i],envMapIntensity:1.15,side:T.DoubleSide});
+ const u={flowerTint:{value:colors[i]},leafTint:{value:leafPal[i]},uGrowth:{value:1},uOpen:{value:1},leafMode:{value:i},glintTime:{value:0},stemExtension:{value:0}};
+ p.onBeforeCompile=s=>{
+  Object.assign(s.uniforms,u);
+  s.vertexShader='uniform float uOpen,leafMode,stemExtension; varying vec3 lilyPos;\n'+s.vertexShader.replace('#include <begin_vertex>','#include <begin_vertex>\n lilyPos=position; float upper=smoothstep(.04,.30,position.y); float openness=mix(.23,1.0,uOpen); transformed.xz*=mix(1.0,openness,upper); transformed.y+=.15*upper*(1.0-uOpen)+stemExtension*smoothstep(-.948,.075,position.y); float cutoff=leafMode<.5?-.23:leafMode<3.5?-.08:.075; vec2 axis=vec2(0.,-.115); vec2 radial=transformed.xz-axis; float rr=length(radial); float spread=smoothstep(cutoff-.07,cutoff+.075,position.y); transformed.xz=axis+radial*mix(min(1.,.022/max(rr,.001)),1.,spread);');
+  s.fragmentShader='uniform vec3 flowerTint,leafTint; uniform float uGrowth,leafMode,glintTime; varying vec3 lilyPos; float pearlHash(vec3 p){return fract(sin(dot(p,vec3(127.1,311.7,74.7)))*43758.5453);}\n'+s.fragmentShader.replace('void main() {','void main() { if(lilyPos.y>mix(-.97,.98,uGrowth)) discard;').replace('#include <map_fragment>','#include <map_fragment>\n vec3 orig=diffuseColor.rgb; float petal=smoothstep(-.035,.06,orig.r-orig.g)*smoothstep(.03,.25,lilyPos.y); float leaf=smoothstep(-.025,.035,orig.g-orig.r); float stemRadius=length(vec2(lilyPos.x,lilyPos.z+.115)); float retain=(leafMode<.5?step(-.28,lilyPos.y):leafMode<2.5?step(-.13,lilyPos.y):step(.02,lilyPos.y));  float lum=dot(orig,vec3(.2126,.7152,.0722)); float radius=length(lilyPos.xz);float angle=atan(lilyPos.z,lilyPos.x);float veinPhase=angle*116.0+sin(radius*18.0+angle*9.0)*2.5+lilyPos.y*8.0;float fiber=.5+.5*sin(veinPhase);float narrow=pow(fiber,7.0);float fine=.5+.5*sin(veinPhase*2.31+sin(lilyPos.y*30.0));float throat=1.0-smoothstep(.05,.37,radius);float sheen= smoothstep(.10,.24,radius);vec3 flowerColor=flowerTint*(.36+lum*.85);flowerColor=mix(flowerColor,flowerColor*vec3(.48,.17,.22),throat*.76);flowerColor*=.89+.14*fiber+.075*fine; flowerColor+=vec3(.38,.28,.22)*narrow*sheen*.38; vec3 crystal=lilyPos*68.0; vec3 cell=floor(crystal); float seed=pearlHash(cell); vec3 offset=vec3(pearlHash(cell+1.),pearlHash(cell+2.),pearlHash(cell+3.))*.58+.21; float grain=1.-smoothstep(.055,.24,length(fract(crystal)-offset)); float pulse=.58+.42*sin(glintTime*1.8+seed*56.+lilyPos.x*2.); float sparkle=grain*step(.70,seed)*pulse; flowerColor+=vec3(1.,.86,.77)*sparkle*.9;diffuseColor.rgb=mix(orig,flowerColor,petal*.95); diffuseColor.rgb=mix(diffuseColor.rgb,mix(orig,leafTint,.38),leaf*.85);').replace('#include <emissivemap_fragment>','#include <emissivemap_fragment>\n float frontier=mix(-.97,.98,uGrowth)-lilyPos.y; float rising=exp(-max(frontier,0.)*9.0)*(1.-smoothstep(.88,1.,uGrowth)); float auraPulse=.8+.2*sin(glintTime*1.8+lilyPos.y*5.); totalEmissiveRadiance += vec3(1.0,.82,.68)*sparkle*petal*2.1 + vec3(1.0,.14,.45)*rising*1.8 + vec3(.40,.035,.15)*petal*auraPulse*.34;');
+ };
+ p.customProgramCacheKey=()=> 'lily-material-'+i;return {p,u}
+}
+
+// Reference-inspired optical fibers and tiny crystals sampled on the existing mesh.
+// This overlay does not alter flower geometry, palette or placement.
+function makeOpticalGeometry(){
+ const pos=geom.attributes.position,nrm=geom.attributes.normal,tex=geom.attributes.uv,idx=geom.index.array;
+ const faces=[],cum=[];let total=0;
+ for(let k=0;k<idx.length;k+=3){
+  const a=idx[k],b=idx[k+1],c=idx[k+2];
+  if((pos.getY(a)+pos.getY(b)+pos.getY(c))/3<.12)continue;
+  const va=V(pos.getX(a),pos.getY(a),pos.getZ(a)),vb=V(pos.getX(b),pos.getY(b),pos.getZ(b)),vc=V(pos.getX(c),pos.getY(c),pos.getZ(c));
+  const area=vb.sub(va).cross(vc.sub(va)).length()*.5;
+  if(area>1e-9){faces.push([a,b,c]);total+=area;cum.push(total)}
+ }
+ let seed=918221;const rand=()=>{seed=(Math.imul(1664525,seed)+1013904223)>>>0;return seed/4294967296};
+ const data=()=>({p:[],n:[],uv:[],r:[],tip:[]}); const points=data(),lines=data();
+ function put(o,P,N,U,r,tip){o.p.push(...P);o.n.push(...N);o.uv.push(...U);o.r.push(r);o.tip.push(tip)}
+ for(let i=0;i<18500;i++){
+  let sample=rand()*total,lo=0,hi=cum.length-1;
+  while(lo<hi){const m=(lo+hi)>>1;if(cum[m]<sample)lo=m+1;else hi=m}
+  const ids=faces[lo],u=Math.sqrt(rand()),v=rand(),w=[1-u,u*(1-v),u*v];const get=(attr,k)=>ids.reduce((n,id,j)=>n+attr.array[id*attr.itemSize+k]*w[j],0);
+  const P=[get(pos,0),get(pos,1),get(pos,2)],N=V(get(nrm,0),get(nrm,1),get(nrm,2)).normalize().toArray(),U=[get(tex,0),get(tex,1)],r=rand();
+  put(points,P,N,U,r,0);
+  if(i%3===0){put(lines,P,N,U,r,0);put(lines,P,N,U,r,1)}
+ }
+ function build(o){const g=new T.BufferGeometry();g.setAttribute('position',new T.Float32BufferAttribute(o.p,3));g.setAttribute('normal',new T.Float32BufferAttribute(o.n,3));g.setAttribute('uv',new T.Float32BufferAttribute(o.uv,2));g.setAttribute('jitter',new T.Float32BufferAttribute(o.r,1));g.setAttribute('tip',new T.Float32BufferAttribute(o.tip,1));return g}
+ return {points:build(points),lines:build(lines)}
+}
+const opticalGeo=makeOpticalGeometry();
+function opticalMaterial(shared,i,line){
+ return new T.ShaderMaterial({transparent:true,depthTest:true,depthWrite:false,blending:T.AdditiveBlending,
+ uniforms:{...shared,petalMap:{value:diffuse},lineMode:{value:line?1:0},pearlColor:{value:new T.Color(i===1?'#fff5df':'#ffe0ec')}},
+ vertexShader:`
+  attribute float jitter,tip;
+  uniform float uOpen,uGrowth,glintTime,lineMode,stemExtension;
+  varying vec2 vUv;varying float vGrazing,vPulse,vY,vTip,vSeed;
+  void main(){
+   vUv=uv;vY=position.y;vTip=tip;vSeed=jitter;
+   float upper=smoothstep(.04,.30,position.y);
+   vec3 p=position;p.xz*=mix(1.,mix(.23,1.,uOpen),upper);p.y+=.15*upper*(1.-uOpen)+stemExtension*smoothstep(-.948,.075,position.y);
+   vec3 vn=normalize(normalMatrix*normal);vec4 mv=modelViewMatrix*vec4(p,1.);
+   vec3 view=normalize(-mv.xyz);
+   vGrazing=pow(1.-abs(dot(vn,view)),3.);
+   vPulse=.63+.37*sin(glintTime*1.65+jitter*53.0);
+   float side=dot(vn,view)>0.?1.:-1.;
+   vec3 tangent=normalize(cross(vn,vec3(.23,.81,.39))+vec3(.001));
+   float wiggle=sin(jitter*193.0+glintTime*1.1);
+   mv.xyz+=vn*side*(.008+lineMode*tip*(.017+.092*jitter)*vGrazing)+tangent*wiggle*tip*lineMode*.035;
+   gl_Position=projectionMatrix*mv;
+   gl_PointSize=(.8+1.4*pow(jitter,5.))*clamp(14./-mv.z,.65,1.4);
+   if(position.y>mix(-.97,.98,uGrowth))gl_Position=vec4(2.,2.,2.,1.);
+  }`,
+ fragmentShader:`
+  uniform sampler2D petalMap;uniform float lineMode;uniform vec3 pearlColor;
+  varying vec2 vUv;varying float vGrazing,vPulse,vY,vTip,vSeed;
+  void main(){
+   vec3 c=texture2D(petalMap,vUv).rgb;
+   float petal=smoothstep(-.025,.065,c.r-c.g)*smoothstep(.10,.30,vY);
+   if(petal<.25)discard;
+   float alpha;
+   if(lineMode>.5){alpha=pow(vGrazing,1.1)*(.16+.24*vPulse)*(1.-.36*vTip);}
+   else{float d=length(gl_PointCoord-.5);float soft=1.-smoothstep(.05,.50,d);alpha=soft*(.025+.24*pow(vSeed,5.)+.30*vGrazing)*vPulse;}
+   gl_FragColor=vec4(pearlColor,alpha*petal);
+  }`});
+}
+
+
+function growingThreads(shared,i){
+ const positions=[],progress=[],phase=[];
+ for(let strand=0;strand<9;strand++){
+  const a=strand*2.39996+i*.55;
+  for(let k=0;k<68;k++)for(const n of [k,k+1]){
+   const h=n/68,y=-.94872+h*1.08;
+   const r=(.028+.022*strand)*Math.sin(Math.PI*h)*(.55+.45*h);
+   const angle=a+h*(1.8+strand*.13);
+   positions.push(Math.cos(angle)*r,y, -.115+Math.sin(angle)*r);progress.push(y);phase.push(a);
+  }
+ }
+ const g=new T.BufferGeometry();g.setAttribute('position',new T.Float32BufferAttribute(positions,3));g.setAttribute('level',new T.Float32BufferAttribute(progress,1));g.setAttribute('phase',new T.Float32BufferAttribute(phase,1));
+ const mat=new T.ShaderMaterial({transparent:true,depthWrite:false,depthTest:true,blending:T.AdditiveBlending,uniforms:shared,
+ vertexShader: `attribute float level,phase;uniform float uGrowth,glintTime,stemExtension;varying float vLevel,vPhase;void main(){vLevel=level;vPhase=phase;vec3 p=position;p.y+=stemExtension*smoothstep(-.948,.075,position.y);p.x+=.004*sin(glintTime*2.+phase+level*12.);gl_Position=projectionMatrix*modelViewMatrix*vec4(p,1.);}`,
+ fragmentShader:`uniform float uGrowth,glintTime;varying float vLevel,vPhase;void main(){float head=mix(-.97,.98,uGrowth);float d=head-vLevel;if(d<0.)discard;float crest=exp(-d*7.);float after=1.-smoothstep(.91,1.,uGrowth);float shimmer=.58+.42*sin(vPhase+glintTime*2.+vLevel*8.);vec3 color=mix(vec3(.32,1.,.39),vec3(1.,.28,.62),.65+.30*crest);gl_FragColor=vec4(color,(.022+.19*shimmer*after+.82*crest*after));}`});
+ const l=new T.LineSegments(g,mat);l.position.y=.94872;l.renderOrder=4;return l
+}
+const starGeo=new T.BufferGeometry();
+{
+ const p=[],r=[]; let z=18219;const rand=()=>{z=(Math.imul(1664525,z)+1013904223)>>>0;return z/4294967296};
+ for(let i=0;i<82;i++){
+  const a=rand()*Math.PI*2,rad=2.1+rand()*2.5,y=3.5+rand()*3.5;
+  p.push(Math.cos(a)*rad,y,Math.sin(a)*rad*.52);r.push(rand());
+ }
+ starGeo.setAttribute('position',new T.Float32BufferAttribute(p,3));starGeo.setAttribute('seed',new T.Float32BufferAttribute(r,1));
+}
+const skyStarMat=new T.ShaderMaterial({transparent:true,depthWrite:false,depthTest:true,blending:T.AdditiveBlending,uniforms:{t:{value:0},bloom:{value:0}},
+vertexShader:`attribute float seed;uniform float t,bloom;varying float vPulse,vSeed;void main(){vSeed=seed;vPulse=pow(.5+.5*sin(t*1.65+seed*79.),3.)*bloom;vec3 p=position+vec3(.045*sin(t*.55+seed*51.),.045*cos(t*.6+seed*47.),0.);vec4 v=modelViewMatrix*vec4(p,1.);gl_Position=projectionMatrix*v;gl_PointSize=(4.+17.*pow(seed,3.))*(.75+.3*vPulse)*clamp(15./-v.z,.6,1.5);}`,
+fragmentShader:`varying float vPulse,vSeed;void main(){vec2 d=abs(gl_PointCoord-.5)*2.;float core=exp(-dot(d,d)*20.);float vert=exp(-d.x*18.)*pow(max(0.,1.-d.y),2.0);float hor=exp(-d.y*18.)*pow(max(0.,1.-d.x),2.0);float halo=exp(-dot(d,d)*5.)*.17;float a=(core*.65+vert*.77+hor*.77+halo)*vPulse*(.45+.55*vSeed);if(a<.006)discard;gl_FragColor=vec4(mix(vec3(1.,.38,.69),vec3(1.,.94,.98),core),a);}`});
+const skyStars=new T.Points(starGeo,skyStarMat);skyStars.renderOrder=7;group.add(skyStars);
+
+const rings=[
+{a:.18,s:2.95,ext:.95,pitch:.12,root:.10},
+{a:.20,s:2.58,ext:.82,pitch:.43,root:.20},
+{a:2.28,s:2.61,ext:.78,pitch:.44,root:.21},
+{a:4.34,s:2.56,ext:.88,pitch:.46,root:.22},
+{a:.65,s:2.26,ext:.64,pitch:.78,root:.34},
+{a:1.68,s:2.36,ext:.68,pitch:.72,root:.34},
+{a:2.72,s:2.24,ext:.75,pitch:.80,root:.34},
+{a:3.77,s:2.30,ext:.65,pitch:.74,root:.34},
+{a:4.81,s:2.30,ext:.72,pitch:.76,root:.34},
+{a:5.86,s:2.25,ext:.73,pitch:.73,root:.34}
+];
+const placements=rings.map(q=>({x:Math.sin(q.a)*(q.root+.128*q.s),y:0,z:Math.cos(q.a)*(q.root+.128*q.s),s:q.s*1.065,rot:q.a,lean:0,pitch:q.pitch,ext:q.ext+.15}));
+placements.forEach((q,i)=>{const {p,u}=materialFor(i),m=new T.Mesh(geom,p);u.stemExtension.value=q.ext;const pivot=new T.Group();m.position.y=.94872;pivot.add(m);const stars=new T.Points(opticalGeo.points,opticalMaterial(u,i,false));const fibers=new T.LineSegments(opticalGeo.lines,opticalMaterial(u,i,true));stars.position.copy(m.position);fibers.position.copy(m.position);stars.renderOrder=5;fibers.renderOrder=6;pivot.add(stars,fibers,growingThreads(u,i));pivot.scale.setScalar(q.s);pivot.position.set(q.x,q.y,q.z);pivot.rotation.order='YXZ';pivot.rotation.y=q.rot;pivot.rotation.z=q.lean;pivot.rotation.x=q.pitch||0;group.add(pivot);plants.push({m,pivot,u,pitch:q.pitch||0,lean:q.lean,phase:i*1.73,delay:i*.52})});
+
+// Four closed six-ribbed lily buds, on their own slender growing stems.
+const buds=[];
+function makeBud(color,angle,height,length,delay,reach=2.48){
+ const dir=V(Math.sin(angle),0,Math.cos(angle));
+ const root=dir.clone().multiplyScalar(.24);
+ const top=dir.clone().multiplyScalar(reach).add(V(0,height,0));
+ const ctrl1=root.clone().add(V(0,height*.36,0));const ctrl2=top.clone().addScaledVector(dir,-.42).add(V(0,-height*.29,0));
+ const curve=new T.CubicBezierCurve3(root,ctrl1,ctrl2,top);
+ const reveal={value:0};
+ const stemMat=new T.MeshPhysicalMaterial({color:'#77975a',roughness:.41,clearcoat:.45,envMapIntensity:.8});
+ stemMat.onBeforeCompile=sh=>{sh.uniforms.reveal=reveal;sh.vertexShader='varying float budHeight;\n'+sh.vertexShader.replace('#include <begin_vertex>','#include <begin_vertex>\n budHeight=position.y;');sh.fragmentShader='uniform float reveal; varying float budHeight;\n'+sh.fragmentShader.replace('void main() {','void main(){if(budHeight>reveal)discard;').replace('#include <emissivemap_fragment>','#include <emissivemap_fragment>\n float d=reveal-budHeight;totalEmissiveRadiance+=vec3(1.,.24,.54)*exp(-max(0.,d)*10.)*(1.-smoothstep('+height.toFixed(3)+','+(height+.26).toFixed(3)+',reveal));');};
+ stemMat.customProgramCacheKey=()=> 'bud-stem-'+height;
+ const stem=new T.Mesh(new T.TubeGeometry(curve,70,.046,10,false),stemMat);const budPivot=new T.Group();budPivot.add(stem);group.add(budPivot);
+ const pos=[],cols=[],indices=[];const N=66,M=72;
+ const base=new T.Color('#a3c282'),pink=new T.Color(color),rim=new T.Color('#fff0f0');
+ for(let j=0;j<=N;j++){
+  const t=j/N,shape=Math.pow(Math.sin(Math.PI*t),.78)*(.87+.26*(1-t));
+  for(let k=0;k<=M;k++){
+   const a=k/M*Math.PI*2,fold=.9+.10*Math.cos(6*a+t*.85);
+   const radius=Math.max(.0003,.255*shape*fold);
+   pos.push(radius*Math.cos(a),length*t,radius*Math.sin(a));
+   const ct=base.clone().lerp(pink,ease(.10,.49,t));const seam=Math.pow(.5+.5*Math.cos(6*a+t*.85),13.);
+   ct.lerp(rim,seam*.22+ease(.77,1,t)*.18);ct.multiplyScalar(.90+.10*Math.sin(a*18+t*32)**2);cols.push(ct.r,ct.g,ct.b);
+   if(j<N&&k<M){const i=j*(M+1)+k;indices.push(i,i+M+1,i+1,i+1,i+M+1,i+M+2)}
+  }
+ }
+ const g=new T.BufferGeometry();g.setAttribute('position',new T.Float32BufferAttribute(pos,3));g.setAttribute('color',new T.Float32BufferAttribute(cols,3));g.setIndex(indices);g.computeVertexNormals();
+ const mat=new T.MeshPhysicalMaterial({vertexColors:true,roughness:.26,metalness:.12,clearcoat:.75,clearcoatRoughness:.19,sheen:.35,sheenColor:new T.Color('#ffc9dd'),emissive:new T.Color(color),emissiveIntensity:.075,side:T.DoubleSide,envMapIntensity:1.1});
+ const bud=new T.Mesh(g,mat);bud.position.copy(top);bud.quaternion.setFromUnitVectors(V(0,1,0),curve.getTangent(1).normalize());budPivot.add(bud);
+ buds.push({bud,stem,pivot:budPivot,reveal,height,delay,phase:angle});
+}
+makeBud('#ffc5df',1.55,6.82,1.37,.85);
+makeBud('#f176ab',4.83,7.02,1.28,1.05);
+makeBud('#ffe4ec',5.76,5.87,1.15,1.25,3.90);
+makeBud('#e990bc',2.30,7.36,1.18,1.45,3.18);
+
+let theta=.31,phi=1.42,distance=19.1,drag=null,auto=false,paused=false,time=0,windClock=0,prev=null,target=V(0,4.42,0);
+function updateCamera(){const fit=distance*Math.max(1,1.33/camera.aspect);camera.position.copy(target).add(V(fit*Math.sin(phi)*Math.sin(theta),fit*Math.cos(phi),fit*Math.sin(phi)*Math.cos(theta)));camera.lookAt(target)}
+const baseRT=new T.WebGLRenderTarget(2,2), glow1=new T.WebGLRenderTarget(2,2,{depthBuffer:false}),glow2=new T.WebGLRenderTarget(2,2,{depthBuffer:false});
+const ss=new T.Scene(),sc=new T.OrthographicCamera(-1,1,1,-1,0,1),quad=new T.Mesh(new T.PlaneGeometry(2,2));ss.add(quad);
+const sv='varying vec2 v;void main(){v=uv;gl_Position=vec4(position.xy,0.,1.);}';
+const blur=new T.ShaderMaterial({depthTest:false,depthWrite:false,uniforms:{tex:{value:null},stepUV:{value:new T.Vector2()},cut:{value:0}},vertexShader:sv,fragmentShader:`uniform sampler2D tex;uniform vec2 stepUV;uniform float cut;varying vec2 v;vec3 f(vec2 p){vec3 c=texture2D(tex,p).rgb;return c*smoothstep(cut,cut+.25,max(c.r,max(c.g,c.b)));}void main(){vec3 c=f(v)*.227027+(f(v+stepUV*1.384615)+f(v-stepUV*1.384615))*.316216+(f(v+stepUV*3.230769)+f(v-stepUV*3.230769))*.070270;gl_FragColor=vec4(c,1.);}`});
+const composite=new T.ShaderMaterial({depthTest:false,depthWrite:false,uniforms:{baseTex:{value:baseRT.texture},glowTex:{value:glow2.texture}},vertexShader:sv,fragmentShader:`uniform sampler2D baseTex,glowTex;varying vec2 v;void main(){vec3 c=texture2D(baseTex,v).rgb;vec3 g=texture2D(glowTex,v).rgb;vec3 broad=vec3(0.); for(int j=0;j<8;j++){float a=float(j)*.785398; broad+=texture2D(glowTex,v+vec2(cos(a),sin(a))*.018).rgb*.125;} float halo=max(broad.r,max(broad.g,broad.b)); vec3 blush=vec3(1.,.13,.42)*halo*.26; vec3 ray=vec3(.025,.011,.008)*exp(-pow((v.y+.72*v.x-1.04)*3.1,2.0));gl_FragColor=vec4(c+g*.39+blush+ray*(1.0-max(c.r,max(c.g,c.b))),1.);#include <colorspace_fragment>\n}`.replace(';#include',';\n#include')});
+function resize(){renderer.setSize(innerWidth,innerHeight,false);camera.aspect=innerWidth/innerHeight;camera.updateProjectionMatrix();let b=renderer.getDrawingBufferSize(new T.Vector2());baseRT.setSize(b.x,b.y);glow1.setSize(Math.floor(b.x*.45),Math.floor(b.y*.45));glow2.setSize(glow1.width,glow1.height);updateCamera()}
+function render(t){for(const o of plants){const live=ease(0,2,t);const sway=(Math.sin(windClock*.93+o.phase)+.32*Math.sin(windClock*1.57+o.phase*.7))*.019*live;o.pivot.rotation.x=o.pitch+sway;o.pivot.rotation.z=o.lean+.028*live*Math.sin(windClock*.76+o.phase*.8);const local=t-o.delay; const stem=ease(0,3.6,local); const bloom=ease(3.15,5.95,local); o.u.uGrowth.value=.55*stem+.45*bloom; o.u.uOpen.value=ease(3.30,7.35,local);o.u.glintTime.value=windClock}for(const b of buds){const t0=t-b.delay;const a=ease(0,4.55,t0);b.reveal.value=(b.height+.32)*a;b.stem.visible=a>.001;const develop=ease(4.0,6.9,t0);b.bud.visible=develop>.002;b.bud.scale.setScalar(Math.max(.001,develop));b.pivot.rotation.x=.024*Math.sin(windClock*.85+b.phase)*a;b.pivot.rotation.z=.032*Math.sin(windClock*.68+b.phase+1.3)*a;}skyStarMat.uniforms.t.value=windClock;skyStarMat.uniforms.bloom.value=ease(3.4,8.2,t);document.getElementById('stage').textContent=t<3.65?'Rising into light':t<12.1?'Unfolding in light':'In full bloom';document.getElementById('progress').style.width=clamp(t/13)*100+'%';renderer.setRenderTarget(baseRT);renderer.render(scene,camera);quad.material=blur;blur.uniforms.tex.value=baseRT.texture;blur.uniforms.stepUV.value.set(1.35/glow1.width,0);blur.uniforms.cut.value=.46;renderer.setRenderTarget(glow1);renderer.render(ss,sc);blur.uniforms.tex.value=glow1.texture;blur.uniforms.stepUV.value.set(0,1.35/glow2.height);blur.uniforms.cut.value=0;renderer.setRenderTarget(glow2);renderer.render(ss,sc);quad.material=composite;renderer.setRenderTarget(null);renderer.render(ss,sc)}
+addEventListener('resize',resize);resize();const pauseButton=document.getElementById('pause'),autoButton=document.getElementById('auto');
+function replay(){time=0;windClock=0;paused=false;pauseButton.textContent='Ⅱ Pause'}function toggle(){paused=!paused;pauseButton.textContent=paused?'▶ Play':'Ⅱ Pause'}
+document.getElementById('replay').onclick=replay;pauseButton.onclick=toggle;autoButton.onclick=()=>{auto=!auto;autoButton.textContent=auto?'Stop rotating':'360° Rotate'};document.getElementById('reset').onclick=()=>{theta=.31;phi=1.42;distance=19.1;updateCamera()};
+canvas.addEventListener('pointerdown',e=>{drag={x:e.clientX,y:e.clientY,id:e.pointerId};canvas.setPointerCapture(e.pointerId);auto=false;autoButton.textContent='360° Rotate'});canvas.addEventListener('pointermove',e=>{if(!drag)return;theta-=(e.clientX-drag.x)*.007;phi=clamp(phi-(e.clientY-drag.y)*.006,.40,1.76);drag.x=e.clientX;drag.y=e.clientY;updateCamera()});['pointerup','pointercancel','lostpointercapture'].forEach(n=>canvas.addEventListener(n,()=>drag=null));
+canvas.addEventListener('wheel',e=>{e.preventDefault();distance=clamp(distance*Math.exp(e.deltaY*.001),6,29);updateCamera()},{passive:false});
+addEventListener('keydown',e=>{if(e.key.toLowerCase()==='r')replay();if(e.code==='Space'&&e.target.tagName!=='BUTTON'){e.preventDefault();toggle()}});
+window.setTime=t=>{time=t;render(t)};window.lilyReady=true;
+function frame(now){if(prev===null)prev=now;const dt=Math.min(.055,(now-prev)/1000);prev=now;if(!paused){time=Math.min(time+dt,13);windClock+=dt;}if(auto){theta+=dt*.25;updateCamera()}render(time);requestAnimationFrame(frame)}
+if(location.hash.startsWith('#still')){const args=location.hash.split('=')[1]?.split(',')||[];if(args[1]==='rear'){theta+=PI;updateCamera()}if(args[1]==='wind2')windClock=2.4;if(args[1]==='side'){theta+=PI/2;phi=1.12;updateCamera()}window.setTime(Number(args[0]||13));const img=document.createElement('img');img.src=renderer.domElement.toDataURL();img.style='position:fixed;inset:0;width:100%;height:100%;object-fit:contain';document.body.append(img)}else requestAnimationFrame(frame)
+}catch(e){error.style.display='block';error.textContent='Unable to show the flower: '+e.message;console.error(e)}
+})();
+</script></body></html>
