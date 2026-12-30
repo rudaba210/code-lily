@@ -1,4 +1,4 @@
-# Code Lily 🌸
+# MY FAV LILY 
 
 An interactive 3D lily bouquet with luminous petals, pink halos, glitter, and animated growth. Rotate the bouquet freely around its vertical axis and watch the flowers gently sway.
 
